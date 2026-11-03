@@ -17,6 +17,11 @@
     - the critic loss is the quantile Huber loss (kappa = QUANTILE_HUBER_KAPPA) instead of MSE
     - the actor maximizes the quantile mean of the min-mean critic (plus the entropy bonus,
       which is handled by the sample_and_squash layer exactly as in sac)
+
+    QUANTILE_REGRESSION = false with N_QUANTILES = 1 is plain SAC: the min-mean target and actor
+    objective are then sac's min(Q1, Q2), and the critic loss is sac's MSE (with its 1/2
+    convention). That keeps SAC on the same loop, replay and trainer code (split device, CPU
+    async) as QR-SAC.
 */
 
 RL_TOOLS_NAMESPACE_WRAPPER_START
@@ -42,6 +47,7 @@ namespace rl_tools::rl::algorithms::qr_sac {
 
         static constexpr TI N_QUANTILES = 32; // GT Sophy used 32 quantiles per critic
         static constexpr T QUANTILE_HUBER_KAPPA = 1.0;
+        static constexpr bool QUANTILE_REGRESSION = true; // false: sac's MSE critic loss, needs N_QUANTILES = 1
 
         static constexpr T TARGET_ENTROPY = -((T)ACTION_DIM);
         static constexpr T ALPHA = 0.5;
@@ -79,6 +85,7 @@ namespace rl_tools::rl::algorithms::qr_sac {
         using PARAMETERS = T_PARAMETERS;
         static constexpr bool INCLUDE_FIRST_STEP_IN_TARGETS = T_INCLUDE_FIRST_STEP_IN_TARGETS;
         static_assert(get_last(typename CRITIC_NETWORK_TYPE::OUTPUT_SHAPE{}) == PARAMETERS::N_QUANTILES, "qr_sac: the critic network must output N_QUANTILES values");
+        static_assert(PARAMETERS::QUANTILE_REGRESSION || PARAMETERS::N_QUANTILES == 1, "qr_sac: the MSE critic loss (QUANTILE_REGRESSION = false) is plain SAC and needs N_QUANTILES = 1");
     };
 
     template <typename T_SPEC, bool T_DYNAMIC_ALLOCATION>

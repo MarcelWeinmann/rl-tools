@@ -9,6 +9,7 @@
 // mask_actions/mask_gradient (terminal-step masking) and sac::update_target_module (polyak)
 #include "../sac/operations_generic.h"
 #include "../../../nn/loss_functions/quantile_huber/operations_generic.h"
+#include "../../../nn/loss_functions/mse/operations_generic.h"
 
 #include "../../../nn/layers/sample_and_squash/operations_generic.h"
 #include "../../../rl/components/replay_buffer/replay_buffer.h"
@@ -215,6 +216,7 @@ namespace rl_tools{
         constexpr bool CPU_DEVICE = DEVICE::DEVICE_ID == devices::DeviceId::CPU || DEVICE::DEVICE_ID == devices::DeviceId::CPU_ACCELERATE || DEVICE::DEVICE_ID == devices::DeviceId::CPU_BLAS || DEVICE::DEVICE_ID == devices::DeviceId::CPU_OPENBLAS || DEVICE::DEVICE_ID == devices::DeviceId::CPU_MKL;
         constexpr TI ACTION_DIM = SPEC::ENVIRONMENT::ACTION_DIM;
         constexpr T KAPPA = SPEC::PARAMETERS::QUANTILE_HUBER_KAPPA;
+        constexpr bool QUANTILE_REGRESSION = SPEC::PARAMETERS::QUANTILE_REGRESSION;
         static_assert(SPEC::PARAMETERS::SEQUENCE_LENGTH == SEQUENCE_LENGTH, "Specification SEQUENCE_LENGTH should be equal to the batch sequence length");
         constexpr TI TARGET_SEQUENCE_LENGTH = SPEC::PARAMETERS::SEQUENCE_LENGTH + (BATCH_SPEC::PARAMETERS::INCLUDE_FIRST_STEP_IN_TARGETS ? 1 : 0);
         static_assert(TARGET_SEQUENCE_LENGTH * BATCH_SIZE == ACTION_NOISE_SPEC::ROWS);
@@ -262,15 +264,20 @@ namespace rl_tools{
                 T num_final_steps = get(device, training_buffers.loss_weight, 0);
                 utils::assert_exit(device, num_final_steps > 0, "No reset in critic training");
             }
-            // no 1/2 factor a priori (unlike the MSE loss in sac, the quantile Huber loss has no 1/2 convention)
-            constexpr T LOSS_WEIGHT_A_PRIORI = 1.0;
+            // the quantile Huber loss has no 1/2 factor a priori, sac's MSE loss does
+            constexpr T LOSS_WEIGHT_A_PRIORI = QUANTILE_REGRESSION ? 1.0 : 0.5;
             scale(device, training_buffers.loss_weight, SEQUENCE_LENGTH * BATCH_SIZE * LOSS_WEIGHT_A_PRIORI, true);
         }
         else {
-            T loss_weight = 1.0;
+            T loss_weight = QUANTILE_REGRESSION ? 1.0 : 0.5;
             set_all(device, training_buffers.loss_weight, loss_weight);
         }
-        nn::loss_functions::quantile_huber::gradient(device, output_matrix_view, target_action_value_matrix_view, d_output_matrix_view, training_buffers.loss_weight, KAPPA);
+        if constexpr(QUANTILE_REGRESSION){
+            nn::loss_functions::quantile_huber::gradient(device, output_matrix_view, target_action_value_matrix_view, d_output_matrix_view, training_buffers.loss_weight, KAPPA);
+        }
+        else{
+            nn::loss_functions::mse::gradient(device, output_matrix_view, target_action_value_matrix_view, d_output_matrix_view, training_buffers.loss_weight);
+        }
 
         if constexpr(SPEC::PARAMETERS::MASK_NON_TERMINAL){
             mask_gradient(device, training_buffers.d_output, batch.final_step_mask, true);
@@ -286,7 +293,13 @@ namespace rl_tools{
             }
             // the loss is only computed for the logger, which keeps every 50th value (~2% of a CPU update)
             if(get_step(device, device.logger) % 50 == 0){
-                T loss = nn::loss_functions::quantile_huber::evaluate(device, output_matrix_view, target_action_value_matrix_view, training_buffers.loss_weight, KAPPA);
+                T loss;
+                if constexpr(QUANTILE_REGRESSION){
+                    loss = nn::loss_functions::quantile_huber::evaluate(device, output_matrix_view, target_action_value_matrix_view, training_buffers.loss_weight, KAPPA);
+                }
+                else{
+                    loss = nn::loss_functions::mse::evaluate(device, output_matrix_view, target_action_value_matrix_view, training_buffers.loss_weight);
+                }
                 add_scalar(device, device.logger, "critic_loss", loss, 50);
             }
         }

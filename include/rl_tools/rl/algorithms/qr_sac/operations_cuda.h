@@ -5,6 +5,7 @@
 
 #include "../../../utils/polyak/operations_cuda.h"
 #include "../../../nn/loss_functions/quantile_huber/operations_cuda.h"
+#include "../../../nn/loss_functions/mse/operations_cuda.h"  // QUANTILE_REGRESSION = false (plain SAC)
 #include "../../../rl/algorithms/qr_sac/qr_sac.h"
 #include "../../../rl/components/off_policy_runner/off_policy_runner.h"
 // mask_actions / mask_gradient and sac::update_target_module are shared with sac, exactly as in
@@ -21,6 +22,7 @@
       target_action_values      -> here
       min_value_d_output        -> here
       quantile_huber::gradient  -> nn/loss_functions/quantile_huber/operations_cuda.h
+      mse::gradient             -> nn/loss_functions/mse/operations_cuda.h (QUANTILE_REGRESSION = false)
       mask_actions/mask_gradient-> sac/operations_cuda.h (included above)
       evaluate/forward/backward/step -> already provided by dense, mlp, sequential,
                                         sample_and_squash, cross_attention and adam

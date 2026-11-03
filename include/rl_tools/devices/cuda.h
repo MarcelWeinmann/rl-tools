@@ -179,7 +179,8 @@ namespace rl_tools {
 #endif
     }
 
-    void print_graph(cudaGraph_t graph){
+    // inline: not a template, and a header that several CUDA translation units of one binary include
+    inline void print_graph(cudaGraph_t graph){
 
         // Step 8: Retrieve and list nodes and dependencies
         // Get all nodes
