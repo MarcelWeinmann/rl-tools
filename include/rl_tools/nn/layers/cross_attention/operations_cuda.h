@@ -86,25 +86,35 @@ namespace rl_tools::nn::layers::cross_attention::cuda{
         }
         return value;
     }
-    // softmax over the tokens of one (latent, head) pair: logits = tokens @ q
+    // softmax over the tokens of one (latent, head) pair: logits = tokens @ q. Masked (inactive)
+    // tokens get probability 0 (see token_active), which also zeroes their gradients in
+    // fold_backward_rows: every backward term of a token carries its probability as a factor.
+    // Padding rows of a block are all-zero tokens; with masking they get all-zero probabilities.
     template <typename DIM, typename MATH, typename T>
     __device__ inline void attention_probabilities(const T* tokens, const T* q, T* probs){
         using TI = typename DIM::TI;
         T max_logit = 0;
+        bool any_active = false;
+        bool active[DIM::NT];
         for(TI token_i = 0; token_i < DIM::NT; token_i++){
+            active[token_i] = token_active<typename DIM::CONFIG>(tokens + token_i * DIM::F);
             T logit = 0;
             for(TI f = 0; f < DIM::F; f++){
                 logit += tokens[token_i * DIM::F + f] * q[f];
             }
             probs[token_i] = logit;
-            max_logit = token_i == 0 || logit > max_logit ? logit : max_logit;
+            if(active[token_i]){
+                max_logit = !any_active || logit > max_logit ? logit : max_logit;
+                any_active = true;
+            }
         }
         T sum = 0;
         for(TI token_i = 0; token_i < DIM::NT; token_i++){
-            probs[token_i] = math::exp(MATH{}, probs[token_i] - max_logit);
+            probs[token_i] = active[token_i] ? math::exp(MATH{}, probs[token_i] - max_logit) : (T)0;
             sum += probs[token_i];
         }
-        const T inv_sum = 1 / sum;
+        // no active token: all probabilities stay 0, the attention output is 0
+        const T inv_sum = any_active ? 1 / sum : (T)0;
         for(TI token_i = 0; token_i < DIM::NT; token_i++){
             probs[token_i] *= inv_sum;
         }

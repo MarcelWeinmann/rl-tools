@@ -21,13 +21,21 @@
     flattened latent outputs replace the token block:
         [ prefix | NUM_LATENTS x MODEL_DIM | suffix ]
     which makes the opponent representation permutation-invariant in the tokens.
-    The value projection has no bias, so all-zero (inactive) opponent tokens contribute
-    nothing to the attention output.
+
+    Inactive tokens. The key and value projections have no bias, so an all-zero (inactive)
+    token has key 0 and value 0: it adds nothing to the weighted sum, but its logit is 0, not
+    -inf, so it still takes a share of the softmax. Without masking, one opponent among four
+    empty slots gets ~1/5 of the weight it would get alone, and the encoding of the same scene
+    depends on how many empty slots there are. MASK_ZERO_TOKENS = true excludes all-zero
+    tokens from the softmax (probability 0, no gradient). With no active token at all the
+    attention output is 0 and the latents are b_o, the same as without masking.
+    The default (false) keeps the unmasked behaviour bit for bit, so networks trained without
+    the mask still compute the function they were trained as.
 */
 
 RL_TOOLS_NAMESPACE_WRAPPER_START
 namespace rl_tools::nn::layers::cross_attention {
-    template<typename T_TYPE_POLICY, typename T_TI, T_TI T_N_TOKENS, T_TI T_TOKEN_DIM, T_TI T_TOKEN_OFFSET, T_TI T_NUM_LATENTS, T_TI T_NUM_HEADS, T_TI T_HEAD_DIM, typename T_PARAMETER_GROUP=parameters::groups::Input>
+    template<typename T_TYPE_POLICY, typename T_TI, T_TI T_N_TOKENS, T_TI T_TOKEN_DIM, T_TI T_TOKEN_OFFSET, T_TI T_NUM_LATENTS, T_TI T_NUM_HEADS, T_TI T_HEAD_DIM, typename T_PARAMETER_GROUP=parameters::groups::Input, bool T_MASK_ZERO_TOKENS=false>
     struct Configuration{
         using TYPE_POLICY = T_TYPE_POLICY;
         using TI = T_TI;
@@ -40,6 +48,8 @@ namespace rl_tools::nn::layers::cross_attention {
         static constexpr TI MODEL_DIM = NUM_HEADS * HEAD_DIM;
         static constexpr TI ENCODING_DIM = NUM_LATENTS * MODEL_DIM;
         using PARAMETER_GROUP = T_PARAMETER_GROUP;
+        // exclude all-zero (inactive) tokens from the softmax, see the comment at the top
+        static constexpr bool MASK_ZERO_TOKENS = T_MASK_ZERO_TOKENS;
     };
     template <typename T_CONFIG, typename T_CAPABILITY, typename T_INPUT_SHAPE>
     struct Specification: T_CAPABILITY, T_CONFIG{

@@ -22,11 +22,11 @@ using DEVICE_GPU = rlt::devices::DefaultCUDA;
 using TI = DEVICE_GPU::index_t;
 
 namespace{
-template <typename T_T, TI N_TOKENS, TI TOKEN_DIM, TI TOKEN_OFFSET, TI NUM_LATENTS, TI NUM_HEADS, TI HEAD_DIM, TI SUFFIX_DIM, TI T_BATCH_SIZE>
+template <typename T_T, TI N_TOKENS, TI TOKEN_DIM, TI TOKEN_OFFSET, TI NUM_LATENTS, TI NUM_HEADS, TI HEAD_DIM, TI SUFFIX_DIM, TI T_BATCH_SIZE, bool MASK = false>
 struct LayerSetup{
     using T = T_T;
     using TYPE_POLICY = rlt::numeric_types::Policy<T>;
-    using CONFIG = rlt::nn::layers::cross_attention::Configuration<TYPE_POLICY, TI, N_TOKENS, TOKEN_DIM, TOKEN_OFFSET, NUM_LATENTS, NUM_HEADS, HEAD_DIM>;
+    using CONFIG = rlt::nn::layers::cross_attention::Configuration<TYPE_POLICY, TI, N_TOKENS, TOKEN_DIM, TOKEN_OFFSET, NUM_LATENTS, NUM_HEADS, HEAD_DIM, rlt::nn::parameters::groups::Input, MASK>;
     static constexpr TI INPUT_DIM = TOKEN_OFFSET + N_TOKENS * TOKEN_DIM + SUFFIX_DIM;
     static constexpr TI BATCH_SIZE = T_BATCH_SIZE;
     using INPUT_SHAPE = rlt::tensor::Shape<TI, BATCH_SIZE, INPUT_DIM>;
@@ -72,8 +72,10 @@ void check_layer(double threshold){
     rlt::init_weights(cpu, layer, rng);
     rlt::randn(cpu, input, rng);
     rlt::randn(cpu, d_output, rng);
-    // every third row has all-zero (inactive) tokens
-    for(TI r = 0; r < SETUP::BATCH_SIZE; r += 3) for(TI c = 0; c < SETUP::CONFIG::N_TOKENS * SETUP::CONFIG::TOKEN_DIM; c++) rlt::set(cpu, input, 0, r, SETUP::CONFIG::TOKEN_OFFSET + c);
+    // inactive (all-zero) tokens: row r keeps r % (N_TOKENS + 1) of its tokens, spread over the slots,
+    // so the batch has rows with every slot empty up to rows with every slot taken
+    constexpr TI N = SETUP::CONFIG::N_TOKENS, F = SETUP::CONFIG::TOKEN_DIM;
+    for(TI r = 0; r < SETUP::BATCH_SIZE; r++) for(TI t = 0; t < N; t++) if((t + r) % N >= r % (N + 1)) for(TI f = 0; f < F; f++) rlt::set(cpu, input, 0, r, SETUP::CONFIG::TOKEN_OFFSET + t * F + f);
     rlt::copy(cpu, gpu, layer, layer_gpu);
     rlt::copy(cpu, gpu, input, input_gpu);
     rlt::copy(cpu, gpu, d_output, d_output_gpu);
@@ -120,9 +122,14 @@ void check_layer(double threshold){
 }
 }
 
-// tam_sophy shapes: 5 opponent tokens x 8 features after 124 ego/track features, 4 latents, 4 heads x 32
-TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_CRITIC){ check_layer<LayerSetup<float, 5, 8, 124, 4, 4, 32, 2, 256>>(1e-4); }
-TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_ACTOR){ check_layer<LayerSetup<float, 5, 8, 124, 4, 4, 32, 0, 256>>(1e-4); }
+// tam_sophy shapes: 5 opponent tokens x 8 features after 126 ego/track features, 4 latents, 4 heads x 32
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_CRITIC){ check_layer<LayerSetup<float, 5, 8, 126, 4, 4, 32, 2, 256>>(1e-4); }
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_ACTOR){ check_layer<LayerSetup<float, 5, 8, 126, 4, 4, 32, 0, 256>>(1e-4); }
+// all-zero tokens masked out of the softmax (MASK_ZERO_TOKENS)
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_CRITIC_MASKED){ check_layer<LayerSetup<float, 5, 8, 126, 4, 4, 32, 2, 256, true>>(1e-4); }
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, SOPHY_ACTOR_MASKED){ check_layer<LayerSetup<float, 5, 8, 126, 4, 4, 32, 0, 256, true>>(1e-4); }
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, ODD_MASKED){ check_layer<LayerSetup<float, 7, 14, 10, 4, 4, 16, 3, 100, true>>(1e-4); }
+TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, DOUBLE_MASKED){ check_layer<LayerSetup<double, 5, 8, 126, 4, 4, 32, 2, 64, true>>(1e-10); }
 // batch not a multiple of the rows per block, different head geometry
 TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, ODD){ check_layer<LayerSetup<float, 7, 14, 10, 4, 4, 16, 3, 100>>(1e-4); }
 TEST(RL_TOOLS_NN_LAYERS_CROSS_ATTENTION_CUDA, TINY){ check_layer<LayerSetup<float, 2, 3, 0, 1, 2, 5, 1, 9>>(1e-4); }

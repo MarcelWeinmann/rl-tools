@@ -40,6 +40,8 @@ namespace rl_tools {
                 << CONFIG::NUM_HEADS << ", "
                 << CONFIG::HEAD_DIM << ", "
                 << get_type_string_tag(device, typename SPEC::PARAMETER_GROUP{})
+                // written only when on, so code exported from unmasked layers stays unchanged
+                << (CONFIG::MASK_ZERO_TOKENS ? ", true" : "")
                 << ">; \n";
             ss << ind << "    " << "using TEMPLATE = RL_TOOLS""_NAMESPACE_WRAPPER ::rl_tools::nn::layers::cross_attention::BindConfiguration<CONFIG>;" << "\n";
             ss << ind << "    " << "using INPUT_SHAPE = RL_TOOLS""_NAMESPACE_WRAPPER ::rl_tools::tensor::Shape<" << TI_string << ", " << get<0>(typename SPEC::INPUT_SHAPE{}) << ", " << get<1>(typename SPEC::INPUT_SHAPE{}) << ", " << get<2>(typename SPEC::INPUT_SHAPE{}) << ">;\n";

@@ -16,6 +16,22 @@
 RL_TOOLS_NAMESPACE_WRAPPER_START
 namespace rl_tools{
     namespace nn::layers::cross_attention{
+        // A token takes part in the attention unless masking is on and all its features are zero
+        // (CONFIG::MASK_ZERO_TOKENS, see layer.h). Shared by the generic, BLAS and CUDA paths.
+        template <typename CONFIG, typename T>
+        RL_TOOLS_FUNCTION_PLACEMENT inline bool token_active(const T* token){
+            if constexpr(!CONFIG::MASK_ZERO_TOKENS){
+                return true;
+            }
+            else{
+                for(typename CONFIG::TI feature_i = 0; feature_i < CONFIG::TOKEN_DIM; feature_i++){
+                    if(token[feature_i] != 0){
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
         // Per-row intermediates of the attention forward pass (stack allocated, tiny dims)
         template <typename SPEC>
         struct RowIntermediates{
@@ -46,11 +62,18 @@ namespace rl_tools{
                 }
             }
             const T inv_sqrt_head_dim = 1 / math::sqrt(device.math, (T)CONFIG::HEAD_DIM);
+            // masked (inactive) tokens get probability 0; that alone also zeroes their gradients,
+            // because every backward term of a token carries its probability as a factor
+            bool active[CONFIG::N_TOKENS];
+            for(TI token_i = 0; token_i < CONFIG::N_TOKENS; token_i++){
+                active[token_i] = token_active<CONFIG>(im.tokens[token_i]);
+            }
             for(TI latent_i = 0; latent_i < CONFIG::NUM_LATENTS; latent_i++){
                 for(TI head_i = 0; head_i < CONFIG::NUM_HEADS; head_i++){
                     const TI head_offset = head_i * CONFIG::HEAD_DIM;
                     T logits[CONFIG::N_TOKENS];
                     T max_logit = 0;
+                    bool any_active = false;
                     for(TI token_i = 0; token_i < CONFIG::N_TOKENS; token_i++){
                         T logit = 0;
                         for(TI dim_i = 0; dim_i < CONFIG::HEAD_DIM; dim_i++){
@@ -58,18 +81,22 @@ namespace rl_tools{
                         }
                         logit *= inv_sqrt_head_dim;
                         logits[token_i] = logit;
-                        if(token_i == 0 || logit > max_logit){
+                        if(active[token_i] && (!any_active || logit > max_logit)){
                             max_logit = logit;
+                            any_active = true;
                         }
                     }
                     T sum = 0;
                     for(TI token_i = 0; token_i < CONFIG::N_TOKENS; token_i++){
-                        T p = math::exp(device.math, logits[token_i] - max_logit);
+                        T p = active[token_i] ? math::exp(device.math, logits[token_i] - max_logit) : (T)0;
                         im.probs[latent_i][head_i][token_i] = p;
                         sum += p;
                     }
-                    for(TI token_i = 0; token_i < CONFIG::N_TOKENS; token_i++){
-                        im.probs[latent_i][head_i][token_i] /= sum;
+                    // no active token: all probabilities stay 0, the attention output is 0
+                    if(any_active){
+                        for(TI token_i = 0; token_i < CONFIG::N_TOKENS; token_i++){
+                            im.probs[latent_i][head_i][token_i] /= sum;
+                        }
                     }
                     for(TI dim_i = 0; dim_i < CONFIG::HEAD_DIM; dim_i++){
                         T acc = 0;

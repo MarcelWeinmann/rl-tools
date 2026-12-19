@@ -125,17 +125,29 @@ namespace rl_tools{
         template <typename DIM, typename MATH, typename T>
         inline void fold_row_attention(const T* __restrict tokens, const T* __restrict q, T* __restrict probs, T* __restrict pt){
             using TI = typename DIM::TI;
-            // logits shifted by the maximum of their (latent, head) pair
+            // masked (inactive) tokens get probability 0 (see token_active), which also zeroes their
+            // gradients in fold_backward: every backward term of a token carries its probability
+            bool active[DIM::NT];
+            bool any_active = false;
+            for(TI token_i = 0; token_i < DIM::NT; token_i++){
+                active[token_i] = token_active<typename DIM::CONFIG>(tokens + token_i * DIM::F);
+                any_active = any_active || active[token_i];
+            }
+            // logits shifted by the maximum (over the active tokens) of their (latent, head) pair
             for(TI pair = 0; pair < DIM::NP; pair++){
                 T* p = probs + pair * DIM::NT;
                 T max_logit = 0;
+                bool first = true;
                 for(TI token_i = 0; token_i < DIM::NT; token_i++){
                     T logit = 0;
                     for(TI f = 0; f < DIM::F; f++){
                         logit += tokens[token_i * DIM::F + f] * q[pair * DIM::F + f];
                     }
                     p[token_i] = logit;
-                    max_logit = token_i == 0 || logit > max_logit ? logit : max_logit;
+                    if(active[token_i]){
+                        max_logit = first || logit > max_logit ? logit : max_logit;
+                        first = false;
+                    }
                 }
                 for(TI token_i = 0; token_i < DIM::NT; token_i++){
                     p[token_i] -= max_logit;
@@ -146,6 +158,13 @@ namespace rl_tools{
             for(TI i = 0; i < DIM::NP * DIM::NT; i++){
                 probs[i] = math::exp(MATH{}, probs[i]);
             }
+            if constexpr(DIM::CONFIG::MASK_ZERO_TOKENS){
+                for(TI pair = 0; pair < DIM::NP; pair++){
+                    for(TI token_i = 0; token_i < DIM::NT; token_i++){
+                        probs[pair * DIM::NT + token_i] = active[token_i] ? probs[pair * DIM::NT + token_i] : (T)0;
+                    }
+                }
+            }
             for(TI pair = 0; pair < DIM::NP; pair++){
                 const TI latent_i = pair / DIM::NH, head_i = pair % DIM::NH;
                 T* p = probs + pair * DIM::NT;
@@ -153,7 +172,8 @@ namespace rl_tools{
                 for(TI token_i = 0; token_i < DIM::NT; token_i++){
                     sum += p[token_i];
                 }
-                const T inv_sum = 1 / sum;
+                // no active token: all probabilities stay 0, the attention output is 0
+                const T inv_sum = any_active ? 1 / sum : (T)0;
                 for(TI token_i = 0; token_i < DIM::NT; token_i++){
                     p[token_i] *= inv_sum;
                 }
